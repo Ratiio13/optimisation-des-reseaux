@@ -1,0 +1,167 @@
+# Maxime APARICIO
+import networkx as nx
+import pulp as pl
+import matplotlib.pyplot as plt
+
+def CG(G,v):
+    G_temp = G.copy()  # On crée la copie
+    G_temp.remove_node(v)
+    return nx.number_connected_components(G_temp)
+def CG_edge(G, e):
+    G_temp = G.copy()
+    G_temp.remove_edge(*e)
+    return nx.number_connected_components(G_temp)
+def arete_entre(G, A, B):
+    # On s'assure que A et B sont des sets pour la rapidité
+    set_B = set(B)
+    # On boucle sur les sommets de A
+    for u in A:
+        for v in G[u]: # Parcourt les voisins de u
+            if v in set_B:
+                return (u,v)
+    return False
+
+G_initial = nx.Graph()
+#Spd_RF2_20_27_211.txt Instances\Spd_Inst_Rid_Final2\Spd_RF2_60_71_1027.txt
+with open("..\Instances/Spd_Inst_Rid_Final2_500-1000/Spd_RF2_600_637_5211.txt", "r", encoding="utf-8") as f:
+    tab3 = f.readline().strip().split(" ")
+    nb_sommet, nb_arete = int(tab3[0]),int(tab3[1])*2
+    for ligne in f:
+        tab3 = ligne.strip().split(" ")
+        sommet_1, sommet_2, poids = int(tab3[0]), int(tab3[1]), int(tab3[2])
+        G_initial.add_edge(sommet_1, sommet_2)
+
+print("")
+print("Nb_sommet, Nb_arete :", nb_sommet, nb_arete)
+print("Sommets :", list(G_initial.nodes()))
+print("Aretes :", list(G_initial.edges()))
+
+# Données
+V = [i+1 for i in range(nb_sommet)]
+E_initial = []
+for (u, v) in G_initial.edges():
+    E_initial += [(min(u, v), max(u, v))]
+
+liste_CG = []
+V0 = []
+V1 = []
+V2 = []
+V3 = []
+for v in G_initial.nodes():
+    if G_initial.degree(v) == 1:
+        V0.append(v)
+    elif (G_initial.degree(v) == 2):
+        V1.append(v)
+    elif (G_initial.degree(v) > 2):
+        C = CG(G_initial, v)
+        if C <= 2:
+            V2.append(v)
+        else:
+            V3.append(v)
+        liste_CG.append((v, C))
+
+bridge = []
+for e in E_initial:
+    if CG_edge(G_initial, e) < nx.number_connected_components(G_initial):
+        bridge.append((max(e, v), min(e, v)))
+
+G = G_initial.copy()
+nb_ite = 0
+fini = False
+while(nb_ite <1000 and not(fini)):
+    nb_ite+=1
+    E = []
+
+    for (u,v) in G.edges():
+        E += [(min(u,v), max(u,v))]
+    print("V :", V)
+    print("E :", E)
+
+
+    # Modèle
+    prob = pl.LpProblem("PLNE-CP-flot", pl.LpMinimize)
+
+    # Variables
+    y = pl.LpVariable.dicts("y", V, cat="Binary")
+    x = pl.LpVariable.dicts("x", E, cat="Binary")
+
+    # Arcs entrant et sortant
+    # G.in_edges(v)
+    # G.out_edges(v)
+
+    # Objectif
+    prob += pl.lpSum(y[v] for v in V)
+
+    # Contraintes
+    prob += pl.lpSum(x[e] for e in E) == nb_sommet - 1
+
+    for e in bridge:
+        prob += x[e] == 1
+
+    for cycle in nx.cycle_basis(G):
+        prob += pl.lpSum(x[(min(cycle[i], cycle[i+1]), max(cycle[i], cycle[i+1]))] for i in range(len(cycle)-1)) + x[(min(cycle[0], cycle[len(cycle) - 1]), max(cycle[0], cycle[len(cycle) - 1]))]   <= len(cycle) - 1
+
+
+
+
+
+
+    for v in V2:
+        prob += pl.lpSum(x[min(e[0], e[1]),max(e[0], e[1])] for e in G.edges(v)) - 2 <= G.degree(v) * y[v]
+
+    # optimisation
+    for v in V0:
+        prob += y[v]  == 0
+
+        # et son arete est un bridge
+    for v in V1:
+        prob += y[v] == 0
+        prob += pl.lpSum(x[min(e[0], e[1]), max(e[0], e[1])] for e in G.edges(v)) >= 1
+        # dernière contrainte, donc, on a pas besoin de calculer les CG
+        # + ajoute des contrainte si jamais CG vaut 0
+    for v in V3:
+        prob += y[v] == 1
+
+    for (v,C) in liste_CG:
+        prob += pl.lpSum(x[min(e[0], e[1]), max(e[0], e[1])] for e in G.edges(v)) >= C
+
+
+    print("\nSOLVEUR\n")
+    status = prob.solve(pl.CPLEX_PY(msg=False))
+
+    print("Status : ",pl.LpStatus[status])
+    print("Valeur de l'objectif =", pl.value(prob.objective))
+
+    print("\nTTT\n")
+
+    # on actualise le graphe
+    G_res = nx.Graph()
+    for e, var in x.items():
+        if var.varValue > 0:
+            (u,v) = e
+            G_res.add_edge(u,v)
+    G = G_res
+    if nx.number_connected_components(G) ==1:
+        fini = True
+        print("algo terminé, nombre de sommet de branchement : ",pl.value(prob.objective))
+        print("affichage du graphe : ")
+    else :
+        composantes = list(nx.connected_components(G))
+        #print("composantes = ",composantes)
+        #print("nb de composante connexes = ", nx.number_connected_components(G))
+        Q = nx.quotient_graph(G_initial, composantes, relabel=True)
+        #Arbre de Steiner
+        #Q2 = nx.bfs_tree(Q, source=1) #largeur
+        Q2 = nx.dfs_tree(Q, source=1) #profondeur
+        #Q2 = nx.minimum_spanning_tree(Q)
+
+        for e in Q2.edges():
+            (a,b) = e
+            (u,v) = arete_entre(G_initial, composantes[a-1], composantes[b-1])
+            G.add_edge(u, v)
+
+
+    #nx.draw(G_res, with_labels=True)
+print("nombre itération = ",nb_ite)
+nx.draw(G, with_labels=True)
+plt.show()
